@@ -11,7 +11,8 @@ import org.springframework.stereotype.Component;
 public class PermissionConfig {
 
   private boolean enabled;
-  private Map<String, List<PermissionRule>> permissionMappings = new HashMap<>();
+  // volatile: the periodic refresh replaces this map on a scheduler thread while request threads read it.
+  private volatile Map<String, List<PermissionRule>> permissionMappings = new HashMap<>();
 
   public boolean isEnabled() {
     return enabled;

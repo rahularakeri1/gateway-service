@@ -23,6 +23,14 @@ public interface DatabasePermissionLoaderService {
   Mono<Void> reloadPermissions();
 
   /**
+   * Re-read the permissions and swap them in only when they differ from what is loaded (the periodic
+   * refresh). Never throws: an empty table or a database error keeps the current rules.
+   *
+   * @return Mono emitting true when the loaded rules changed, false otherwise
+   */
+  Mono<Boolean> refreshPermissions();
+
+  /**
    * Convert database ApiPermission entities to PermissionConfig format
    *
    * @param apiPermissions List of ApiPermission from database

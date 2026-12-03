@@ -133,6 +133,74 @@ class DatabasePermissionLoaderServiceImplTest {
     verify(permissionConfig, never()).setPermissionMappings(any());
   }
 
+  // ---- refreshPermissions (the periodic refresh) ----
+
+  @Test
+  void testRefreshPermissions_WhenRulesChanged_ShouldSwapAndEmitTrue() {
+    // current rules: only USER_READ; the table now also has USER_WRITE and USER_DELETE
+    when(permissionConfig.getPermissionMappings())
+        .thenReturn(databasePermissionLoaderService.convertToPermissionMappings(mockPermissions.subList(0, 2)));
+    when(permissionRepository.findAllOrdered()).thenReturn(Flux.fromIterable(mockPermissions));
+
+    StepVerifier.create(databasePermissionLoaderService.refreshPermissions())
+        .expectNext(true)
+        .verifyComplete();
+
+    verify(permissionConfig).setPermissionMappings(any());
+  }
+
+  @Test
+  void testRefreshPermissions_WhenRulesUnchangedEvenIfReordered_ShouldNotSwap() {
+    when(permissionConfig.getPermissionMappings())
+        .thenReturn(databasePermissionLoaderService.convertToPermissionMappings(mockPermissions));
+    List<ApiPermission> reordered = new ArrayList<>(mockPermissions);
+    java.util.Collections.reverse(reordered);
+    when(permissionRepository.findAllOrdered()).thenReturn(Flux.fromIterable(reordered));
+
+    StepVerifier.create(databasePermissionLoaderService.refreshPermissions())
+        .expectNext(false)
+        .verifyComplete();
+
+    verify(permissionConfig, never()).setPermissionMappings(any());
+  }
+
+  @Test
+  void testRefreshPermissions_WhenARuleWasRemoved_ShouldSwapAndEmitTrue() {
+    when(permissionConfig.getPermissionMappings())
+        .thenReturn(databasePermissionLoaderService.convertToPermissionMappings(mockPermissions));
+    when(permissionRepository.findAllOrdered())
+        .thenReturn(Flux.fromIterable(mockPermissions.subList(0, 3)));
+
+    StepVerifier.create(databasePermissionLoaderService.refreshPermissions())
+        .expectNext(true)
+        .verifyComplete();
+
+    verify(permissionConfig).setPermissionMappings(any());
+  }
+
+  @Test
+  void testRefreshPermissions_WhenTableEmpty_ShouldKeepCurrentRules() {
+    when(permissionRepository.findAllOrdered()).thenReturn(Flux.empty());
+
+    StepVerifier.create(databasePermissionLoaderService.refreshPermissions())
+        .expectNext(false)
+        .verifyComplete();
+
+    verify(permissionConfig, never()).setPermissionMappings(any());
+  }
+
+  @Test
+  void testRefreshPermissions_WhenDatabaseFails_ShouldKeepCurrentRulesAndNotThrow() {
+    when(permissionRepository.findAllOrdered())
+        .thenReturn(Flux.error(new RuntimeException("connection refused")));
+
+    StepVerifier.create(databasePermissionLoaderService.refreshPermissions())
+        .expectNext(false)
+        .verifyComplete();
+
+    verify(permissionConfig, never()).setPermissionMappings(any());
+  }
+
   @Test
   void testConvertToPermissionMappings_ShouldGroupByPermissionName() {
     // Act

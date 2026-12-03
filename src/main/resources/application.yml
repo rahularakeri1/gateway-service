@@ -37,6 +37,13 @@ spring:
               filters:
                 - name: JwtValidationFilter
 
+# Each gateway replica re-reads api_permissions on this fixed delay, so permission changes apply
+# everywhere without a restart. Set PERMISSIONS_REFRESH_ENABLED=false to load once at startup only.
+permissions:
+  refresh:
+    enabled: ${PERMISSIONS_REFRESH_ENABLED:true}
+    interval-ms: ${PERMISSIONS_REFRESH_INTERVAL_MS:15000}
+
 management:
   endpoints:
     web:
