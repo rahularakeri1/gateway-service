@@ -86,6 +86,7 @@ The service is configured via `src/main/resources/application.yml`:
 - **Port**: 8081
 - **Admin Service Route**: `/admin/**` routes to `${ADMIN_SERVICE_URI:http://127.0.0.1:8085}`
 - **Management Endpoints**: Health, info, and gateway endpoints are exposed
+- **Permission refresh**: each instance re-reads `api_permissions` every `PERMISSIONS_REFRESH_INTERVAL_MS` (default 15000 ms; `PERMISSIONS_REFRESH_ENABLED=false` turns it off), so permission changes apply on all replicas without a restart. See [DATABASE_PERMISSIONS_MIGRATION.md](DATABASE_PERMISSIONS_MIGRATION.md#refreshing-permissions)
 
 ## Authentication
 

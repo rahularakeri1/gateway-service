@@ -2,8 +2,11 @@ package org.mdl.smartcare.gateway.service.impl;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.mdl.smartcare.gateway.model.ApiPermission;
 import org.mdl.smartcare.gateway.repository.ApiPermissionRepository;
 import org.mdl.smartcare.gateway.security.PermissionConfig;
@@ -74,6 +77,62 @@ public class DatabasePermissionLoaderServiceImpl implements DatabasePermissionLo
               return Mono.empty();
             })
         .then();
+  }
+
+  @Override
+  public Mono<Boolean> refreshPermissions() {
+    return permissionRepository
+        .findAllOrdered()
+        .collectList()
+        .map(
+            permissions -> {
+              if (permissions.isEmpty()) {
+                logger.warn(
+                    "Permission refresh found no rows in api_permissions; keeping the current rules.");
+                return false;
+              }
+
+              Map<String, List<PermissionConfig.PermissionRule>> loaded =
+                  convertToPermissionMappings(permissions);
+
+              if (signature(loaded).equals(signature(permissionConfig.getPermissionMappings()))) {
+                logger.debug("Permission refresh: no change ({} rows).", permissions.size());
+                return false;
+              }
+
+              permissionConfig.setPermissionMappings(loaded);
+              logger.info(
+                  "Permission refresh: rules changed, now {} rows covering {} permission names",
+                  permissions.size(),
+                  loaded.size());
+              return true;
+            })
+        .onErrorResume(
+            error -> {
+              // A database blip must not drop or change the rules; the next tick tries again.
+              logger.warn("Permission refresh failed, keeping the current rules: {}", error.toString());
+              return Mono.just(false);
+            });
+  }
+
+  /** Order-independent identity of a rule set: "NAME|METHOD|uri" per rule. */
+  private static Set<String> signature(
+      Map<String, List<PermissionConfig.PermissionRule>> mappings) {
+    Set<String> result = new HashSet<>();
+    if (mappings == null) {
+      return result;
+    }
+    mappings.forEach(
+        (name, rules) -> {
+          if (rules == null) {
+            return;
+          }
+          for (PermissionConfig.PermissionRule rule : rules) {
+            String method = rule.getMethod() == null ? "" : rule.getMethod().toUpperCase(Locale.ROOT);
+            result.add(name + "|" + method + "|" + rule.getUri());
+          }
+        });
+    return result;
   }
 
   @Override
