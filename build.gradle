@@ -1,14 +1,15 @@
 plugins {
 	id 'java'
-	id 'org.springframework.boot' version '3.5.6'
+	id 'org.springframework.boot' version '4.2.0'
 	id 'io.spring.dependency-management' version '1.1.7'
-	id 'org.sonarqube' version '6.3.1.5724'
+	id 'jacoco'
+	id 'org.sonarqube' version '7.6.0.18749'
 	id 'com.diffplug.spotless' version '6.25.0'
 }
 
-group = 'org.mdl.smartcare'
+group = 'org.openphc.cce'
 version = '0.0.1-SNAPSHOT'
-description = 'Smartcare Gateway'
+description = 'CCE Gateway'
 
 java {
 	toolchain {
@@ -21,30 +22,52 @@ repositories {
 }
 
 ext {
-	set('springCloudVersion', "2025.0.0")
+	// 2026.0.x is the Spring Cloud line for Spring Boot 4.2. It brings Spring Cloud Gateway 5.1.x.
+	set('springCloudVersion', "2026.0.0")
 }
 
 dependencies {
 	implementation 'org.springframework.cloud:spring-cloud-starter-gateway-server-webflux'
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
-	implementation 'com.auth0:java-jwt:4.4.0'
-	implementation 'com.auth0:jwks-rsa:0.22.1'
+	// Boot 4 moved the WebClient.Builder bean (used by WebClientConfig) into its own starter.
+	implementation 'org.springframework.boot:spring-boot-starter-webclient'
+	// JWT checks (JwtUtil): Spring Security's JWT library (Nimbus JOSE + JWT), without Spring Security's
+	// web setup — the gateway's own filters decide access. It replaces auth0 java-jwt and jwks-rsa.
+	implementation 'org.springframework.security:spring-security-oauth2-jose'
 
-	// Database dependencies
-	implementation 'org.springframework.boot:spring-boot-starter-data-r2dbc'
-	implementation 'org.postgresql:r2dbc-postgresql:1.0.5.RELEASE'
-	implementation 'org.postgresql:postgresql'
-	implementation 'io.r2dbc:r2dbc-spi'
+	// Database: Spring Data JPA for the api_permissions table, read at startup and on each refresh,
+	// like the other services. H2 runs the repository test.
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	runtimeOnly 'org.postgresql:postgresql'
 
-	// Keycloak Admin Client
-	implementation 'org.keycloak:keycloak-admin-client:26.0.0'
-	implementation 'org.jboss.resteasy:resteasy-client:6.2.6.Final'
-	implementation 'org.jboss.resteasy:resteasy-jackson2-provider:6.2.6.Final'
-	implementation 'jakarta.ws.rs:jakarta.ws.rs-api:3.1.0'
+	// Keycloak role sync (KeycloakRoleSync): Keycloak's admin client, its Jackson 3 build. The role
+	// calls send and read JSON only, so RESTEasy's multipart and XML providers are left out (with the
+	// mail, MIME and JAXB code-generation jars they bring).
+	implementation('org.keycloak:keycloak-admin-client-jackson3:26.8.1') {
+		exclude group: 'org.jboss.resteasy', module: 'resteasy-multipart-provider'
+		exclude group: 'org.jboss.resteasy', module: 'resteasy-jaxb-provider'
+	}
 
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
-	testImplementation 'io.projectreactor:reactor-test:3.8.1'
+	// @AutoConfigureWebTestClient and WebTestClient live in their own test starter in Boot 4.
+	testImplementation 'org.springframework.boot:spring-boot-starter-webflux-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
+	testImplementation 'io.projectreactor:reactor-test'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	testRuntimeOnly 'com.h2database:h2'
+}
+
+configurations.configureEach {
+	// The Keycloak admin client is built and tested with RESTEasy 6.2.19 (Maven picks that version). Its
+	// Jackson 3 provider asks for RESTEasy core 7, and Gradle would take 7, which the 6.2 RESTEasy
+	// client cannot run on. Keep all of RESTEasy on the version the admin client uses.
+	resolutionStrategy.eachDependency { details ->
+		if (details.requested.group == 'org.jboss.resteasy') {
+			details.useVersion '6.2.19.Final'
+		}
+	}
+	// HTTP/3 is not used. Reactor Netty brings its native QUIC codec for five platforms (about 12 MB).
+	exclude group: 'io.netty', module: 'netty-codec-native-quic'
 }
 
 dependencyManagement {
@@ -61,26 +84,23 @@ tasks.named('test') {
 	useJUnitPlatform()
 }
 
-sonarqube {
-	properties {
-		def sonarHostUrl = findProperty('sonar.host.url') ?: System.getenv('SONAR_HOST_URL')
-		if (sonarHostUrl) {
-			property 'sonar.host.url', sonarHostUrl
-		}
-
-		def sonarProjectKey = findProperty('sonar.projectKey') ?: System.getenv('SONAR_PROJECT_KEY') ?: "${group}:${rootProject.name}"
-		property 'sonar.projectKey', sonarProjectKey
-
-		def sonarProjectName = findProperty('sonar.projectName') ?: System.getenv('SONAR_PROJECT_NAME') ?: rootProject.name
-		property 'sonar.projectName', sonarProjectName
-
-		def sonarToken = findProperty('sonar.token') ?: System.getenv('SONAR_TOKEN')
-		if (sonarToken) {
-			property 'sonar.token', sonarToken
-		}
-
-		property 'sonar.sources', 'src/main/java'
-		property 'sonar.tests', 'src/test/java'
-		property 'sonar.java.binaries', 'build/classes/java/main'
+jacocoTestReport {
+	dependsOn test
+	reports {
+		xml.required = true      // the format Sonar ingests
+		html.required = true     // for local browsing
 	}
+}
+
+sonar {
+	properties {
+		property 'sonar.organization', 'openphc'
+		property 'sonar.projectKey', 'openphc_gateway-service'
+		property 'sonar.coverage.jacoco.xmlReportPaths',
+				 "${layout.buildDirectory.get()}/reports/jacoco/test/jacocoTestReport.xml"
+	}
+}
+
+tasks.named('sonar') {
+	dependsOn jacocoTestReport
 }

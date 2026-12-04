@@ -4,12 +4,20 @@ server:
 spring:
   application:
     name: gateway-service
-  
-  # Database Configuration
-  r2dbc:
-    url: ${DATABASE_URL:r2dbc:postgresql://localhost:5432/admin_service}
+
+  # Database: the api_permissions table (Spring Data JPA), read at startup and on each refresh.
+  # The URL is built from POSTGRES_HOST/PORT/DB (the Kubernetes manifests pass them). Like the other
+  # services, SPRING_DATASOURCE_URL overrides it when set.
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:admin_service}
     username: ${DATABASE_USERNAME:opensrp}
     password: ${DATABASE_PASSWORD:opensrp123}
+
+  # The gateway does not start without the database: Hibernate connects at startup.
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
   
   cloud:
     gateway:
@@ -18,7 +26,7 @@ spring:
           globalcors:
             cors-configurations:
               '[/**]':
-                allowedOrigins: ${ALLOWED_ORIGINS:http://localhost:3000,http://workflow.mdtlabs.org}
+                allowedOrigins: ${ALLOWED_ORIGINS:http://localhost:3000}
                 allowedMethods:
                   - GET
                   - POST
@@ -29,59 +37,69 @@ spring:
                 allowedHeaders: "*"
                 allowCredentials: true
                 maxAge: 3600
-          routes:
-            - id: admin-service
-              uri: ${ADMIN_SERVICE_URI:http://localhost:8085}
-              predicates:
-                - Path=/admin/**
-              filters:
-                - name: JwtValidationFilter
-
-# Each gateway replica re-reads api_permissions on this fixed delay, so permission changes apply
-# everywhere without a restart. Set PERMISSIONS_REFRESH_ENABLED=false to load once at startup only.
-permissions:
-  refresh:
-    enabled: ${PERMISSIONS_REFRESH_ENABLED:true}
-    interval-ms: ${PERMISSIONS_REFRESH_INTERVAL_MS:15000}
+          # Routes are defined by each deployment (SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_ROUTES_*).
 
 management:
   endpoints:
     web:
       exposure:
-        include: gateway,health,info
+        # Do not add "gateway" here. That endpoint can read and change the routes without a login.
+        include: health,info
+  health:
+    # The database is not part of the health status. The gateway needs it only at startup and on
+    # the permission refresh; while it is down, the gateway keeps serving with the permissions it
+    # has. A DOWN health here would make Kubernetes restart the pod, and without the database the
+    # new pod would not start.
+    db:
+      enabled: false
 
 logging:
   level:
     org.springframework.cloud.gateway: INFO
-    org.mdl.smartcare.gateway.security: INFO
+    org.openphc.cce.gateway.security: INFO
 
 jwt:
-  issuer: ${JWT_ISSUER:https://keycloak.mdtlabs.org/realms/smartcare}
-  audience: ${JWT_AUDIENCE:account}
-  roles-claim-path: ${JWT_ROLES_CLAIM_PATH:realm_access.roles}
+  issuer: ${JWT_ISSUER:http://localhost:8080/auth/realms/cce}
+  audience: ${JWT_AUDIENCE:cce-gateway}
+  # Where the caller's roles are in the token. By default the client roles of the client the role
+  # sync keeps in line with api_permissions (keycloak.role-sync.roles-client, i.e. cce-gateway).
+  roles-claim-path: ${JWT_ROLES_CLAIM_PATH:resource_access.${keycloak.role-sync.roles-client}.roles}
 
-keycloak:
-  admin:
-    server-url: ${KEYCLOAK_SERVER_URL:https://keycloak.mdtlabs.org}
-    realm: ${KEYCLOAK_REALM:master}
-    target-realm: ${KEYCLOAK_TARGET_REALM:smartcare}
-    client-id: ${KEYCLOAK_ADMIN_CLIENT_ID:admin-cli}
-    # client-secret: ${KEYCLOAK_ADMIN_CLIENT_SECRET:}
-    username: ${KEYCLOAK_ADMIN_USERNAME:admin}
-    password: ${KEYCLOAK_ADMIN_PASSWORD:admin123}
 
+# Permission checks. The permissions come from the api_permissions table: loaded at startup and
+# every refresh-interval. With none yet, the gateway starts and refuses every request that needs a
+# permission until rows are added.
 authorization:
   enabled: ${AUTHORIZATION_ENABLED:true}
+  refresh-interval: ${PERMISSIONS_REFRESH_INTERVAL:5m}
+
+# Keycloak roles for the permissions. When on, the client roles of roles-client in Keycloak are kept
+# the same as the permission names in api_permissions, so each permission can be given to users. The
+# gateway checks right after startup and after each refresh, and calls Keycloak only when the
+# permissions changed: it reads the client's roles, creates the missing ones, updates a changed
+# description, and deletes every client role whose name has no rows left, however it was created
+# (Keycloak takes it away from every user who has it). Emptying the table deletes nothing. A failed
+# attempt is tried again on the next refresh.
+# The gateway logs in as the service account of client-id. That account needs the realm-management
+# roles view-clients and manage-clients. Without a client secret the sync stays off, with a warning.
+keycloak:
+  role-sync:
+    enabled: ${KEYCLOAK_ROLE_SYNC_ENABLED:true}
+    server-url: ${KEYCLOAK_SERVER_URL:http://localhost:8080/auth}
+    realm: ${KEYCLOAK_REALM:cce}
+    client-id: ${KEYCLOAK_ROLE_SYNC_CLIENT_ID:gateway-role-sync}
+    client-secret: ${KEYCLOAK_ROLE_SYNC_CLIENT_SECRET:}
+    roles-client: ${KEYCLOAK_ROLES_CLIENT_ID:cce-gateway}
 
 # Inbound HTTP Basic authentication support.
 # When enabled, the gateway exchanges Basic credentials for a Keycloak token
 # (OAuth2 resource-owner-password grant) before running the JWT pipeline.
 # Use a DEDICATED confidential client (openhim-basic) with "Direct Access Grants"
 # enabled and Standard Flow / Service Accounts disabled -- do NOT reuse the
-# gateway-service client. token-uri MUST target the same realm as jwt.issuer,
+# cce-gateway client. token-uri MUST target the same realm as jwt.issuer,
 # and client-secret MUST be injected as a real secret (never committed).
 basic-auth:
   enabled: ${BASIC_AUTH_ENABLED:false}
-  token-uri: ${BASIC_AUTH_TOKEN_URI:https://keycloak.mdtlabs.org/realms/smartcare/protocol/openid-connect/token}
+  token-uri: ${BASIC_AUTH_TOKEN_URI:http://localhost:8080/auth/realms/cce/protocol/openid-connect/token}
   client-id: ${BASIC_AUTH_CLIENT_ID:openhim-basic}
   client-secret: ${BASIC_AUTH_CLIENT_SECRET:}
